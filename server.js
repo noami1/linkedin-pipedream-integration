@@ -353,6 +353,161 @@ app.post('/api/post', async (req, res) => {
   }
 });
 
+// Helper: Make a proxy request to LinkedIn API
+// useVersionedApi: true for /rest/* endpoints (new API), false for /v2/* endpoints (legacy)
+async function makeLinkedInProxyRequest({ accessToken, externalUserId, accountId, method, path, body = null, extraHeaders = {}, useVersionedApi = false }) {
+  const url = `https://api.linkedin.com${path}`;
+  const encodedUrl = Buffer.from(url).toString('base64url');
+  
+  const headers = {
+    'Authorization': `Bearer ${accessToken}`,
+    'x-pd-environment': PIPEDREAM_PROJECT_ENVIRONMENT,
+    ...extraHeaders,
+  };
+
+  // Only add versioned headers for /rest/* endpoints (new Li nkedIn API)
+  if (useVersionedApi) {
+    headers['x-pd-proxy-LinkedIn-Version'] = '202601';
+    headers['x-pd-proxy-X-Restli-Protocol-Version'] = '2.0.0';
+  }
+
+  if (body) {
+    headers['Content-Type'] = 'application/json';
+    headers['x-pd-proxy-Content-Type'] = 'application/json';
+  }
+
+  const fetchOptions = {
+    method,
+    headers,
+  };
+
+  if (body) {
+    fetchOptions.body = JSON.stringify(body);
+  }
+
+  const proxyUrl = `https://api.pipedream.com/v1/connect/${PIPEDREAM_PROJECT_ID}/proxy/${encodedUrl}?external_user_id=${encodeURIComponent(externalUserId)}&account_id=${encodeURIComponent(accountId)}`;
+  
+  console.log(`Proxy ${method} ${path} (versioned: ${useVersionedApi})`);
+  const response = await fetch(proxyUrl, fetchOptions);
+  const text = await response.text();
+  
+  if (!response.ok) {
+    console.error(`Proxy error: ${response.status}`, text);
+    throw new Error(`LinkedIn API error: ${response.status} - ${text}`);
+  }
+  
+  return text ? JSON.parse(text) : { status: response.status };
+}
+
+// Post with image to LinkedIn using Connect Proxy
+app.post('/api/post-image', async (req, res) => {
+  try {
+    const { externalUserId, accountId, text, imageUrl } = req.body;
+    
+    if (!externalUserId || !accountId || !imageUrl) {
+      return res.status(400).json({ error: 'externalUserId, accountId, and imageUrl are required' });
+    }
+
+    const accessToken = await getPipedreamAccessToken();
+    console.log('Starting image post flow...');
+
+    // Step 1: Get user profile to get person URN (using legacy /v2 API - no version header)
+    console.log('Step 1: Getting user profile...');
+    const profile = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'GET',
+      path: '/v2/me',
+      useVersionedApi: false,
+    });
+    // /v2/me returns { id: "xxxxx", ... } - the id is the member ID
+    const personUrn = `urn:li:person:${profile.id}`;
+    console.log('Person URN:', personUrn);
+
+    // Step 2: Initialize image upload (using versioned /rest API)
+    console.log('Step 2: Initializing image upload...');
+    const initResponse = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'POST',
+      path: '/rest/images?action=initializeUpload',
+      body: {
+        initializeUploadRequest: {
+          owner: personUrn,
+        },
+      },
+      useVersionedApi: true,
+    });
+    
+    const uploadUrl = initResponse.value.uploadUrl;
+    const imageUrn = initResponse.value.image;
+    console.log('Image URN:', imageUrn);
+
+    // Step 3: Download the image and upload to LinkedIn
+    console.log('Step 3: Downloading and uploading image...');
+    const imageResponse = await fetch(imageUrl);
+    if (!imageResponse.ok) {
+      throw new Error(`Failed to download image: ${imageResponse.status}`);
+    }
+    const imageBuffer = await imageResponse.arrayBuffer();
+    
+    // Upload directly to LinkedIn's upload URL (no proxy needed)
+    const uploadResponse = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: imageBuffer,
+    });
+    
+    if (!uploadResponse.ok) {
+      const uploadError = await uploadResponse.text();
+      throw new Error(`Failed to upload image: ${uploadResponse.status} - ${uploadError}`);
+    }
+    console.log('Image uploaded successfully');
+
+    // Step 4: Create the post with the image (using versioned /rest API)
+    console.log('Step 4: Creating post...');
+    const postResponse = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'POST',
+      path: '/rest/posts',
+      body: {
+        author: personUrn,
+        commentary: text || '',
+        visibility: 'PUBLIC',
+        distribution: {
+          feedDistribution: 'MAIN_FEED',
+          targetEntities: [],
+          thirdPartyDistributionChannels: [],
+        },
+        content: {
+          media: {
+            id: imageUrn,
+          },
+        },
+        lifecycleState: 'PUBLISHED',
+        isReshareDisabledByAuthor: false,
+      },
+      useVersionedApi: true,
+    });
+
+    console.log('Post created successfully!');
+    res.json({ 
+      success: true, 
+      message: 'Image post published successfully!',
+      result: postResponse,
+    });
+  } catch (error) {
+    console.error('Error posting image to LinkedIn:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);

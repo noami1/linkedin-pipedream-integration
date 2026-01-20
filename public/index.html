@@ -91,7 +91,12 @@
     <h2>Step 3: Post to LinkedIn</h2>
     <label for="postText">Your post content:</label>
     <textarea id="postText" placeholder="What would you like to share?">Testing my LinkedIn integration with Pipedream Connect! This post was published via the API.</textarea>
-    <button onclick="publishPost()">Publish Post</button>
+    
+    <label for="imageUrl">Image URL (optional):</label>
+    <input type="url" id="imageUrl" placeholder="https://example.com/image.jpg">
+    
+    <button onclick="publishPost()">Publish Text Post</button>
+    <button onclick="publishImagePost()">Publish with Image</button>
     <div id="post-status"></div>
   </div>
 
@@ -265,6 +270,51 @@
         }
         
         showStatus('post-status', 'Post published successfully! Check your LinkedIn profile.', 'success');
+      } catch (error) {
+        showStatus('post-status', `Error: ${error.message}`, 'error');
+      }
+    }
+
+    async function publishImagePost() {
+      const text = document.getElementById('postText').value.trim();
+      const imageUrl = document.getElementById('imageUrl').value.trim();
+      
+      if (!currentUserId) {
+        showStatus('post-status', 'Please set a user ID first', 'error');
+        return;
+      }
+      
+      if (!selectedAccountId) {
+        showStatus('post-status', 'Please connect and select a LinkedIn account first', 'error');
+        return;
+      }
+      
+      if (!imageUrl) {
+        showStatus('post-status', 'Please enter an image URL', 'error');
+        return;
+      }
+
+      try {
+        showStatus('post-status', 'Publishing image post...', 'info');
+        
+        const response = await fetch('/api/post-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            externalUserId: currentUserId,
+            accountId: selectedAccountId,
+            text: text,
+            imageUrl: imageUrl,
+          }),
+        });
+        
+        const data = await response.json();
+        
+        if (!response.ok) {
+          throw new Error(data.error || 'Failed to publish image post');
+        }
+        
+        showStatus('post-status', 'Image post published successfully! Check your LinkedIn profile.', 'success');
       } catch (error) {
         showStatus('post-status', `Error: ${error.message}`, 'error');
       }

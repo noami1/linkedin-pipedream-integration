@@ -508,11 +508,199 @@ app.post('/api/post-image', async (req, res) => {
   }
 });
 
+// Post with video to LinkedIn using Connect Proxy
+app.post('/api/post-video', async (req, res) => {
+  try {
+    const { externalUserId, accountId, text, videoUrl } = req.body;
+    
+    if (!externalUserId || !accountId || !videoUrl) {
+      return res.status(400).json({ error: 'externalUserId, accountId, and videoUrl are required' });
+    }
+
+    const accessToken = await getPipedreamAccessToken();
+    console.log('Starting video post flow...');
+
+    // Step 1: Get user profile to get person URN
+    console.log('Step 1: Getting user profile...');
+    const profile = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'GET',
+      path: '/v2/me',
+      useVersionedApi: false,
+    });
+    const personUrn = `urn:li:person:${profile.id}`;
+    console.log('Person URN:', personUrn);
+
+    // Step 2: Download video to get file size
+    console.log('Step 2: Downloading video...');
+    const videoResponse = await fetch(videoUrl);
+    if (!videoResponse.ok) {
+      throw new Error(`Failed to download video: ${videoResponse.status}`);
+    }
+    const videoBuffer = await videoResponse.arrayBuffer();
+    const fileSizeBytes = videoBuffer.byteLength;
+    console.log('Video size:', fileSizeBytes, 'bytes');
+
+    // Step 3: Initialize video upload
+    console.log('Step 3: Initializing video upload...');
+    const initResponse = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'POST',
+      path: '/rest/videos?action=initializeUpload',
+      body: {
+        initializeUploadRequest: {
+          owner: personUrn,
+          fileSizeBytes: fileSizeBytes,
+          uploadCaptions: false,
+          uploadThumbnail: false,
+        },
+      },
+      useVersionedApi: true,
+    });
+    
+    console.log('Init response:', JSON.stringify(initResponse, null, 2));
+    const videoUrn = initResponse.value.video;
+    const uploadInstructions = initResponse.value.uploadInstructions;
+    console.log('Video URN:', videoUrn);
+    console.log('Upload instructions count:', uploadInstructions.length);
+
+    // Step 4: Upload video chunks
+    console.log('Step 4: Uploading video chunks...');
+    const uploadedPartIds = [];
+    
+    for (const instruction of uploadInstructions) {
+      const { uploadUrl, firstByte, lastByte } = instruction;
+      const chunk = videoBuffer.slice(firstByte, lastByte + 1);
+      
+      console.log(`Uploading chunk: bytes ${firstByte}-${lastByte}`);
+      const uploadResponse = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+        },
+        body: chunk,
+      });
+      
+      if (!uploadResponse.ok) {
+        const uploadError = await uploadResponse.text();
+        throw new Error(`Failed to upload video chunk: ${uploadResponse.status} - ${uploadError}`);
+      }
+      
+      // Get the ETag from response headers for finalization
+      const etag = uploadResponse.headers.get('etag');
+      if (etag) {
+        uploadedPartIds.push(etag.replace(/"/g, ''));
+      }
+    }
+    console.log('All video chunks uploaded');
+
+    // Step 5: Finalize video upload
+    console.log('Step 5: Finalizing video upload...');
+    await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'POST',
+      path: '/rest/videos?action=finalizeUpload',
+      body: {
+        finalizeUploadRequest: {
+          video: videoUrn,
+          uploadToken: '',
+          uploadedPartIds: uploadedPartIds,
+        },
+      },
+      useVersionedApi: true,
+    });
+    console.log('Video upload finalized');
+
+    // Step 6: Wait for video processing (poll status)
+    console.log('Step 6: Waiting for video processing...');
+    let videoReady = false;
+    let attempts = 0;
+    const maxAttempts = 30; // Max 5 minutes (10s intervals)
+    
+    while (!videoReady && attempts < maxAttempts) {
+      attempts++;
+      await new Promise(resolve => setTimeout(resolve, 10000)); // Wait 10 seconds
+      
+      try {
+        const statusResponse = await makeLinkedInProxyRequest({
+          accessToken,
+          externalUserId,
+          accountId,
+          method: 'GET',
+          path: `/rest/videos/${encodeURIComponent(videoUrn)}`,
+          useVersionedApi: true,
+        });
+        
+        console.log(`Video status (attempt ${attempts}):`, statusResponse.status);
+        
+        if (statusResponse.status === 'AVAILABLE') {
+          videoReady = true;
+        } else if (statusResponse.status === 'PROCESSING_FAILED') {
+          throw new Error('Video processing failed on LinkedIn');
+        }
+      } catch (statusError) {
+        console.log('Status check error:', statusError.message);
+        // Continue polling
+      }
+    }
+    
+    if (!videoReady) {
+      console.log('Video still processing, creating post anyway...');
+    }
+
+    // Step 7: Create the post with the video
+    console.log('Step 7: Creating post...');
+    const postResponse = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'POST',
+      path: '/rest/posts',
+      body: {
+        author: personUrn,
+        commentary: text || '',
+        visibility: 'PUBLIC',
+        distribution: {
+          feedDistribution: 'MAIN_FEED',
+          targetEntities: [],
+          thirdPartyDistributionChannels: [],
+        },
+        content: {
+          media: {
+            id: videoUrn,
+          },
+        },
+        lifecycleState: 'PUBLISHED',
+        isReshareDisabledByAuthor: false,
+      },
+      useVersionedApi: true,
+    });
+
+    console.log('Video post created successfully!');
+    res.json({ 
+      success: true, 
+      message: 'Video post published successfully!',
+      result: postResponse,
+    });
+  } catch (error) {
+    console.error('Error posting video to LinkedIn:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);
   console.log(`\nEndpoints:`);
   console.log(`  GET  /api/linkedin-actions - List available LinkedIn actions`);
   console.log(`  GET  /api/component/:key   - Get component details`);
-  console.log(`  POST /api/post             - Post to LinkedIn`);
+  console.log(`  POST /api/post             - Post text to LinkedIn`);
+  console.log(`  POST /api/post-image       - Post with image to LinkedIn`);
+  console.log(`  POST /api/post-video       - Post with video to LinkedIn`);
 });

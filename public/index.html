@@ -95,8 +95,12 @@
     <label for="imageUrl">Image URL (optional):</label>
     <input type="url" id="imageUrl" placeholder="https://example.com/image.jpg">
     
+    <label for="videoUrl">Video URL (optional):</label>
+    <input type="url" id="videoUrl" placeholder="https://example.com/video.mp4">
+    
     <button onclick="publishPost()">Publish Text Post</button>
     <button onclick="publishImagePost()">Publish with Image</button>
+    <button onclick="publishVideoPost()">Publish with Video</button>
     <div id="post-status"></div>
   </div>
 
@@ -315,6 +319,51 @@
         }
         
         showStatus('post-status', 'Image post published successfully! Check your LinkedIn profile.', 'success');
+      } catch (error) {
+        showStatus('post-status', `Error: ${error.message}`, 'error');
+      }
+    }
+
+    async function publishVideoPost() {
+      const text = document.getElementById('postText').value.trim();
+      const videoUrl = document.getElementById('videoUrl').value.trim();
+      
+      if (!currentUserId) {
+        showStatus('post-status', 'Please set a user ID first', 'error');
+        return;
+      }
+      
+      if (!selectedAccountId) {
+        showStatus('post-status', 'Please connect and select a LinkedIn account first', 'error');
+        return;
+      }
+      
+      if (!videoUrl) {
+        showStatus('post-status', 'Please enter a video URL', 'error');
+        return;
+      }
+
+      try {
+        showStatus('post-status', 'Publishing video post (this may take a few minutes)...', 'info');
+        
+        const response = await fetch('/api/post-video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            externalUserId: currentUserId,
+            accountId: selectedAccountId,
+            text: text,
+            videoUrl: videoUrl,
+          }),
+        });
+        
+        const data = await response.json();
+        
+        if (!response.ok) {
+          throw new Error(data.error || 'Failed to publish video post');
+        }
+        
+        showStatus('post-status', 'Video post published successfully! Check your LinkedIn profile.', 'success');
       } catch (error) {
         showStatus('post-status', `Error: ${error.message}`, 'error');
       }

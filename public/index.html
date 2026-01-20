@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LinkedIn Integration Test</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      max-width: 600px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #f5f5f5;
+    }
+    h1 { color: #0077b5; }
+    .card {
+      background: white;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    label { display: block; margin-bottom: 5px; font-weight: 600; }
+    input, textarea {
+      width: 100%;
+      padding: 10px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      margin-bottom: 15px;
+      font-size: 14px;
+    }
+    textarea { min-height: 100px; resize: vertical; }
+    button {
+      background: #0077b5;
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      margin-right: 10px;
+      margin-bottom: 10px;
+    }
+    button:hover { background: #005885; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    button.secondary { background: #666; }
+    button.secondary:hover { background: #444; }
+    .status {
+      padding: 10px;
+      border-radius: 4px;
+      margin-top: 10px;
+    }
+    .status.success { background: #d4edda; color: #155724; }
+    .status.error { background: #f8d7da; color: #721c24; }
+    .status.info { background: #d1ecf1; color: #0c5460; }
+    .account-item {
+      padding: 10px;
+      background: #f8f9fa;
+      border-radius: 4px;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .account-item.selected { background: #d4edda; border: 2px solid #28a745; }
+    #accounts-list { margin-top: 15px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>LinkedIn Integration Test</h1>
+  
+  <div class="card">
+    <h2>Step 1: Set User ID</h2>
+    <label for="userId">External User ID (your app's user identifier):</label>
+    <input type="text" id="userId" placeholder="e.g., user-123" value="test-user-1">
+    <button onclick="saveUserId()">Save User ID</button>
+    <div id="userId-status"></div>
+  </div>
+
+  <div class="card">
+    <h2>Step 2: Connect LinkedIn Account</h2>
+    <button onclick="connectLinkedIn()">Connect LinkedIn</button>
+    <button class="secondary" onclick="refreshAccounts()">Refresh Accounts</button>
+    <div id="connect-status"></div>
+    <div id="accounts-list"></div>
+  </div>
+
+  <div class="card" id="post-section">
+    <h2>Step 3: Post to LinkedIn</h2>
+    <label for="postText">Your post content:</label>
+    <textarea id="postText" placeholder="What would you like to share?">Testing my LinkedIn integration with Pipedream Connect! This post was published via the API.</textarea>
+    <button onclick="publishPost()">Publish Post</button>
+    <div id="post-status"></div>
+  </div>
+
+  <script>
+    let currentUserId = 'test-user-1';
+    let selectedAccountId = null;
+
+    function showStatus(elementId, message, type) {
+      const el = document.getElementById(elementId);
+      el.className = `status ${type}`;
+      el.textContent = message;
+    }
+
+    function saveUserId() {
+      currentUserId = document.getElementById('userId').value.trim();
+      if (!currentUserId) {
+        showStatus('userId-status', 'Please enter a user ID', 'error');
+        return;
+      }
+      showStatus('userId-status', `User ID set to: ${currentUserId}`, 'success');
+      selectedAccountId = null;
+      document.getElementById('accounts-list').innerHTML = '';
+      refreshAccounts();
+    }
+
+    async function connectLinkedIn() {
+      if (!currentUserId) {
+        showStatus('connect-status', 'Please set a user ID first', 'error');
+        return;
+      }
+
+      try {
+        showStatus('connect-status', 'Getting connect token...', 'info');
+        
+        // Get a connect token from our backend
+        const tokenResponse = await fetch('/api/connect-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ externalUserId: currentUserId }),
+        });
+        
+        if (!tokenResponse.ok) {
+          const err = await tokenResponse.json();
+          throw new Error(err.error || 'Failed to get token');
+        }
+        
+        const { connectLinkUrl } = await tokenResponse.json();
+        
+        showStatus('connect-status', 'Opening LinkedIn connection popup...', 'info');
+        
+        // Open the connect link in a popup window
+        const width = 600;
+        const height = 700;
+        const left = (window.innerWidth - width) / 2 + window.screenX;
+        const top = (window.innerHeight - height) / 2 + window.screenY;
+        
+        const popup = window.open(
+          connectLinkUrl,
+          'linkedin-connect',
+          `width=${width},height=${height},left=${left},top=${top},popup=1`
+        );
+        
+        // Listen for the callback message
+        window.addEventListener('message', function handler(event) {
+          if (event.data?.type === 'linkedin-connected') {
+            window.removeEventListener('message', handler);
+            showStatus('connect-status', 'LinkedIn connected successfully!', 'success');
+            if (event.data.accountId) {
+              selectedAccountId = event.data.accountId;
+            }
+            refreshAccounts();
+          }
+        });
+        
+        // Also poll to check if popup closed
+        const checkPopup = setInterval(() => {
+          if (popup.closed) {
+            clearInterval(checkPopup);
+            setTimeout(() => refreshAccounts(), 1000);
+          }
+        }, 500);
+        
+      } catch (error) {
+        showStatus('connect-status', `Error: ${error.message}`, 'error');
+      }
+    }
+
+    async function refreshAccounts() {
+      if (!currentUserId) {
+        showStatus('connect-status', 'Please set a user ID first', 'error');
+        return;
+      }
+
+      try {
+        const response = await fetch(`/api/accounts?externalUserId=${encodeURIComponent(currentUserId)}`);
+        
+        if (!response.ok) {
+          const err = await response.json();
+          throw new Error(err.error || 'Failed to fetch accounts');
+        }
+        
+        const data = await response.json();
+        const accounts = data.data || [];
+        
+        const listEl = document.getElementById('accounts-list');
+        
+        if (accounts.length === 0) {
+          listEl.innerHTML = '<p style="color: #666;">No LinkedIn accounts connected yet.</p>';
+          return;
+        }
+        
+        listEl.innerHTML = accounts.map(acc => `
+          <div class="account-item ${selectedAccountId === acc.id ? 'selected' : ''}" 
+               onclick="selectAccount('${acc.id}')">
+            <span><strong>${acc.name || 'LinkedIn Account'}</strong><br>
+            <small>ID: ${acc.id}</small></span>
+            ${selectedAccountId === acc.id ? '<span>Selected</span>' : '<button onclick="event.stopPropagation(); selectAccount(\''+acc.id+'\')">Select</button>'}
+          </div>
+        `).join('');
+        
+        // Auto-select first account if none selected
+        if (!selectedAccountId && accounts.length > 0) {
+          selectAccount(accounts[0].id);
+        }
+      } catch (error) {
+        showStatus('connect-status', `Error fetching accounts: ${error.message}`, 'error');
+      }
+    }
+
+    function selectAccount(accountId) {
+      selectedAccountId = accountId;
+      refreshAccounts();
+      showStatus('connect-status', `Selected account: ${accountId}`, 'success');
+    }
+
+    async function publishPost() {
+      const text = document.getElementById('postText').value.trim();
+      
+      if (!currentUserId) {
+        showStatus('post-status', 'Please set a user ID first', 'error');
+        return;
+      }
+      
+      if (!selectedAccountId) {
+        showStatus('post-status', 'Please connect and select a LinkedIn account first', 'error');
+        return;
+      }
+      
+      if (!text) {
+        showStatus('post-status', 'Please enter some text to post', 'error');
+        return;
+      }
+
+      try {
+        showStatus('post-status', 'Publishing post...', 'info');
+        
+        const response = await fetch('/api/post', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            externalUserId: currentUserId,
+            accountId: selectedAccountId,
+            text: text,
+          }),
+        });
+        
+        const data = await response.json();
+        
+        if (!response.ok) {
+          throw new Error(data.error || 'Failed to publish post');
+        }
+        
+        showStatus('post-status', 'Post published successfully! Check your LinkedIn profile.', 'success');
+      } catch (error) {
+        showStatus('post-status', `Error: ${error.message}`, 'error');
+      }
+    }
+
+    // Initial load
+    document.addEventListener('DOMContentLoaded', () => {
+      saveUserId();
+    });
+  </script>
+</body>
+</html>

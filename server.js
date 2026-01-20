@@ -694,6 +694,132 @@ app.post('/api/post-video', async (req, res) => {
   }
 });
 
+// Post native LinkedIn article using Connect Proxy
+app.post('/api/post-article-native', async (req, res) => {
+  try {
+    const { externalUserId, accountId, title, htmlContent, shareMessage } = req.body;
+    
+    if (!externalUserId || !accountId || !title || !htmlContent) {
+      return res.status(400).json({ error: 'externalUserId, accountId, title, and htmlContent are required' });
+    }
+
+    const accessToken = await getPipedreamAccessToken();
+    console.log('Starting native article post flow...');
+
+    // Step 1: Get user profile to get person URN
+    console.log('Step 1: Getting user profile...');
+    const profile = await makeLinkedInProxyRequest({
+      accessToken,
+      externalUserId,
+      accountId,
+      method: 'GET',
+      path: '/v2/me',
+      useVersionedApi: false,
+    });
+    const personUrn = `urn:li:person:${profile.id}`;
+    console.log('Person URN:', personUrn);
+
+    // Step 2: Create the native article using /v2/originalArticles?action=createOrUpdateArticle
+    // Based on LinkedIn API docs: https://learn.microsoft.com/en-us/linkedin/compliance/integrations/compliance-events/resource-references/articles
+    console.log('Step 2: Creating native article via originalArticles...');
+    
+    const articleBody = {
+      author: personUrn,
+      article: {
+        title: title,
+        content: {
+          'com.linkedin.publishing.HtmlContent': {
+            htmlText: htmlContent,
+          },
+        },
+        state: 'PUBLISHED',
+        authors: [{
+          author: personUrn,
+          type: 'PRIMARY_AUTHOR',
+        }],
+      },
+      distOptions: {
+        publishMessage: {
+          text: shareMessage || `Check out my new article: ${title}`,
+        },
+      },
+    };
+
+    console.log('Article body:', JSON.stringify(articleBody, null, 2));
+
+    try {
+      // Try with action=createOrUpdateArticle
+      const articleResponse = await makeLinkedInProxyRequest({
+        accessToken,
+        externalUserId,
+        accountId,
+        method: 'POST',
+        path: '/v2/originalArticles?action=createOrUpdateArticle',
+        body: articleBody,
+        useVersionedApi: false,
+      });
+
+      console.log('Native article created successfully!');
+      res.json({ 
+        success: true, 
+        message: 'Native article published successfully!',
+        result: articleResponse,
+      });
+    } catch (actionError) {
+      console.log('Action endpoint failed, trying direct POST...');
+      console.error('Action error:', actionError.message);
+      
+      // Fallback: Try direct POST to /v2/originalArticles
+      try {
+        const directResponse = await makeLinkedInProxyRequest({
+          accessToken,
+          externalUserId,
+          accountId,
+          method: 'POST',
+          path: '/v2/originalArticles',
+          body: articleBody,
+          useVersionedApi: false,
+        });
+
+        console.log('Article created via direct POST!');
+        res.json({ 
+          success: true, 
+          message: 'Native article published successfully!',
+          result: directResponse,
+        });
+      } catch (directError) {
+        console.log('Direct POST failed, trying /rest/originalArticles...');
+        
+        // Fallback: Try /rest/originalArticles with versioned API
+        try {
+          const restResponse = await makeLinkedInProxyRequest({
+            accessToken,
+            externalUserId,
+            accountId,
+            method: 'POST',
+            path: '/rest/originalArticles?action=createOrUpdateArticle',
+            body: articleBody,
+            useVersionedApi: true,
+          });
+
+          console.log('Article created via /rest/originalArticles!');
+          res.json({ 
+            success: true, 
+            message: 'Native article published successfully!',
+            result: restResponse,
+          });
+        } catch (restError) {
+          console.error('All article endpoints failed');
+          throw new Error(`Article creation failed. Errors: ${actionError.message} | ${directError.message} | ${restError.message}`);
+        }
+      }
+    }
+  } catch (error) {
+    console.error('Error posting native article to LinkedIn:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);
@@ -703,4 +829,5 @@ app.listen(PORT, () => {
   console.log(`  POST /api/post             - Post text to LinkedIn`);
   console.log(`  POST /api/post-image       - Post with image to LinkedIn`);
   console.log(`  POST /api/post-video       - Post with video to LinkedIn`);
+  console.log(`  POST /api/post-article-native - Post native LinkedIn article`);
 });
